@@ -118,6 +118,57 @@ export async function updateAgentApi(
 }
 
 /**
+ * Safely sanitizes agent data to handle Unicode characters that might cause ByteString conversion errors
+ * @param agent - The agent object to sanitize
+ * @returns Sanitized agent object
+ */
+function sanitizeAgentData(agent: unknown): unknown {
+  if (typeof agent !== 'object' || agent === null) {
+    return agent;
+  }
+  
+  // Handle arrays specifically to preserve their structure
+  if (Array.isArray(agent)) {
+    return agent.map(item => sanitizeAgentData(item));
+  }
+  
+  const sanitized: Record<string, unknown> = {};
+  
+  for (const [key, value] of Object.entries(agent as Record<string, unknown>)) {
+    if (typeof value === 'string') {
+      // Replace problematic Unicode characters that can't be converted to ByteString
+      // Keep characters with code points <= 255, replace others with safe alternatives
+      const sanitizedValue = value.replace(/./g, (char) => {
+        const code = char.charCodeAt(0);
+        if (code > 255) {
+          // Replace with a safe character or description based on Unicode ranges
+          if (code >= 0x1F600 && code <= 0x1F64F) return '[emoji]'; // Emoticons
+          if (code >= 0x1F300 && code <= 0x1F5FF) return '[symbol]'; // Misc symbols and pictographs
+          if (code >= 0x1F680 && code <= 0x1F6FF) return '[transport]'; // Transport and map symbols
+          if (code >= 0x1F700 && code <= 0x1F77F) return '[symbol]'; // Alchemical symbols
+          if (code >= 0x1F780 && code <= 0x1F7FF) return '[symbol]'; // Geometric shapes extended
+          if (code >= 0x1F800 && code <= 0x1F8FF) return '[symbol]'; // Supplemental arrows
+          if (code >= 0x1F900 && code <= 0x1F9FF) return '[symbol]'; // Supplemental symbols
+          if (code >= 0x2600 && code <= 0x26FF) return '[misc]'; // Miscellaneous symbols
+          if (code >= 0x2700 && code <= 0x27BF) return '[misc]'; // Dingbats
+          if (code >= 0x1F1E6 && code <= 0x1F1FF) return '[flag]'; // Regional indicator symbols
+          if (code >= 0x00C0 && code <= 0x024F) return '?'; // Latin extended (accented characters)
+          return '?'; // Fallback for other Unicode characters
+        }
+        return char;
+      });
+      sanitized[key] = sanitizedValue;
+    } else if (typeof value === 'object' && value !== null) {
+      sanitized[key] = sanitizeAgentData(value);
+    } else {
+      sanitized[key] = value;
+    }
+  }
+  
+  return sanitized;
+}
+
+/**
  * Lists all agents from the ElevenLabs API.
  * 
  * @param client - An initialized ElevenLabs client
@@ -133,28 +184,40 @@ export async function listAgentsApi(
   const allAgents: unknown[] = [];
   let cursor: string | undefined;
   
-  while (true) {
-    const requestParams: Record<string, unknown> = {
-      pageSize: Math.min(pageSize, 100)
-    };
-    
-    if (cursor) {
-      requestParams.cursor = cursor;
+  try {
+    while (true) {
+      const requestParams: Record<string, unknown> = {
+        pageSize: Math.min(pageSize, 100)
+      };
+      
+      if (cursor) {
+        requestParams.cursor = cursor;
+      }
+      
+      if (search) {
+        requestParams.search = search;
+      }
+      
+      const response = await client.conversationalAi.agents.list(requestParams);
+      
+      // Sanitize agent data to prevent ByteString conversion errors
+      const sanitizedAgents = response.agents.map(sanitizeAgentData);
+      allAgents.push(...sanitizedAgents);
+      
+      if (!response.hasMore) {
+        break;
+      }
+      
+      cursor = response.nextCursor;
     }
-    
-    if (search) {
-      requestParams.search = search;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('ByteString')) {
+      throw new Error(
+        'Failed to fetch agents due to encoding issues. This may be caused by agent names or descriptions containing special characters (emojis, symbols, etc.). ' +
+        'Please try using the ElevenLabs web interface to rename any agents with special characters, or contact support for assistance.'
+      );
     }
-    
-    const response = await client.conversationalAi.agents.list(requestParams);
-    
-    allAgents.push(...response.agents);
-    
-    if (!response.hasMore) {
-      break;
-    }
-    
-    cursor = response.nextCursor;
+    throw error;
   }
   
   return allAgents;
@@ -168,9 +231,21 @@ export async function listAgentsApi(
  * @returns Promise that resolves to an object containing the full agent configuration
  */
 export async function getAgentApi(client: ElevenLabsClient, agentId: string): Promise<unknown> {
-  const response = await client.conversationalAi.agents.get(agentId);
-  // Normalize response to snake_case for downstream writing
-  return toSnakeCaseKeys(response);
+  try {
+    const response = await client.conversationalAi.agents.get(agentId);
+    // Sanitize response data before processing
+    const sanitizedResponse = sanitizeAgentData(response);
+    // Normalize response to snake_case for downstream writing
+    return toSnakeCaseKeys(sanitizedResponse);
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('ByteString')) {
+      throw new Error(
+        `Failed to fetch agent ${agentId} due to encoding issues. This may be caused by the agent containing special characters (emojis, symbols, etc.) in its configuration. ` +
+        'Please try using the ElevenLabs web interface to edit the agent and remove any special characters, or contact support for assistance.'
+      );
+    }
+    throw error;
+  }
 }
 
 /**

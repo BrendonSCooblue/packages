@@ -32,7 +32,7 @@ export interface AgentConfig {
       [key: string]: unknown;
     };
     evaluation?: {
-      criteria?: string[];
+      criteria?: Array<{ name: string }>;
       [key: string]: unknown;
     };
     overrides?: {
@@ -351,10 +351,10 @@ export function getCustomerServiceTemplate(name: string): AgentConfig {
   }
   if (template.platform_settings?.evaluation) {
     template.platform_settings.evaluation.criteria = [
-      "Helpfulness",
-      "Professionalism", 
-      "Problem Resolution",
-      "Response Time"
+      { name: "Helpfulness" },
+      { name: "Professionalism" }, 
+      { name: "Problem Resolution" },
+      { name: "Response Time" }
     ];
   }
   template.tags = ["customer-service"];
